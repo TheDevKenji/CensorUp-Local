@@ -19,7 +19,7 @@ from censor_script import censor_media
 from url_downloader_script import download_video
 # --- Logging to a file (windowed mode has no console to print to, and
 # print()/exceptions were previously being discarded into os.devnull -
-# see below. Everything now goes to logs\censorup.log next to the exe
+# see below. Everything now goes to logs\censorup-local.log next to the exe
 # instead, so a crash can actually be diagnosed after the fact.) ---
 import os, logging
 from logging.handlers import RotatingFileHandler
@@ -31,7 +31,7 @@ def _log_file_path():
     else:
         log_dir = os.path.join(os.path.dirname(__file__), "logs")
     os.makedirs(log_dir, exist_ok=True)
-    return os.path.join(log_dir, "censorup.log")
+    return os.path.join(log_dir, "censorup-local.log")
 
 
 LOG_PATH = _log_file_path()
@@ -255,7 +255,7 @@ def run_tray_once_ready():
         _make_tray_image(),
         "CensorUp",
         menu=pystray.Menu(
-            pystray.MenuItem("Open CensorUp", _open_from_tray, default=True),
+            pystray.MenuItem("Open CensorUp-Local", _open_from_tray, default=True),
             pystray.MenuItem("Quit", _quit_from_tray),
         ),
     )
@@ -335,9 +335,9 @@ Defaults = (
     # Optional analytics
     Script(src="https://umami.is", data_website_id="1cdc08e2-77c1-4c03-b680-9e7640e41616"),
 
-    Title("CensorUp — Automatic Profanity Censorship, No Signup Required"),
+    Title("CensorUp-Local | Automatic Profanity Censorship Tool!"),
     Meta(name="viewport", content="width=device-width, initial-scale=1"),
-    Meta(name="description", content="CensorUp automatically censors profanity and unwanted words from audio and video."),
+    Meta(name="description", content="CensorUp-Local automatically censors profanity and unwanted words from audio and video."),
 
     # Connection-watchdog script — opens a persistent connection that the
     # server uses to know the window is still open (see /watch route).
@@ -366,13 +366,13 @@ def get(sess):
     except Exception:
         logging.exception("Homepage ('/') route crashed")
         return Div(
-            Div("⚠️ Something went wrong loading the page. Check logs\\censorup.log for details.", cls="alert alert-error"),
+            Div("⚠️ Something went wrong loading the page. Check logs\\censorup-local.log for details.", cls="alert alert-error"),
         )
 
 
 def _render_homepage(sess):
     navbar = Div(
-        Div("🤫 CensorUp", cls="text-2xl text-info font-bold navbar-start"),
+        Div("🤫 CensorUp-Local", cls="text-2xl text-info font-bold navbar-start"),
         Div(
             A(I(cls="ti ti-brand-github-filled text-lg"), " Github", href="https://github.com", cls="btn"),
             cls="text-warning font-bold navbar-end space-x-5 drop-shadow-[0_1.2px_1.2px_rgba(0,0,0,0.8)]"
@@ -599,7 +599,7 @@ def _render_homepage(sess):
 
     second_hero = Div(
         Div(
-            Div("About CensorUp", cls="text-3xl font-bold mb-2"),
+            Div("", cls="text-3xl font-bold mb-2"), #Prev Had "About CensorUp-Local"
             cls="card bg-base-300 hero-content text-left mx-auto my-auto w-full max-w-4xl p-6"
         ),
         cls="hero bg-base-300 min-h-screen mb-0 rounded-b-3xl"
@@ -615,7 +615,7 @@ def _render_homepage(sess):
         cls="htmx-indicator fixed inset-0 bg-black/50 flex items-center justify-center z-50"
     )
 
-    return Title("CensorUp — Automatic Profanity Censorship, No Signup Required"), Div(
+    return Title("CensorUp-Local | Automatic Profanity Censorship Tool!"), Div(
         Head(Defaults, navbar),
         Body(Main(first_hero, second_hero, htmx_indicator), data_theme="silk", cls="bg-base-200")
     )
@@ -923,5 +923,5 @@ if __name__ == "__main__":
     # crash on isatty checks in windowed mode) - but since we already
     # attached a file handler to the root logger above, uvicorn's own
     # loggers (including unhandled-exception logging) still propagate to
-    # it and land in logs\censorup.log.
+    # it and land in logs\censorup-local.log.
     uvicorn.run(app, host="127.0.0.1", port=PORT, log_config=None)

@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>CensorUp-Local — A Video & Audio Censor Tool</title>
-    <meta name="description" content="CensorUp-Local is a fully offline, single-file fork of CensorUp. Automatic profanity censorship with zero setup.">
+    <title>CensorUp-Local | A Video & Audio Censor Tool</title>
+    <meta name="description" content="CensorUp-Local is a fully offline, single-file fork of The Python Tool known as 'CensorUp'. Censor the profanity from any video with the click of a button!.">
     
     <!-- DaisyUI 5 + Tailwind CSS browser -->
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5/dist/full.css" type="text/css">
@@ -36,6 +36,10 @@
             transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1),
                         filter 0.3s ease;
         }
+        a.bounce-wrap.w-full {
+            display: flex;
+            width: 100%;
+        }
         .bounce-wrap:hover {
             transform: translateY(-5px) scale(1.04);
             filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.5));
@@ -59,6 +63,26 @@
             border-radius: 9999px;
             border: 1px solid rgba(255,255,255,0.06);
             box-shadow: 0 4px 14px rgba(0,0,0,0.4);
+        }
+        /* Full-width dark pill under Minimal Example */
+        .projects-pill {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 0.55rem;
+            width: 100%;
+            background: #121218;
+            color: #fff;
+            font-weight: 900;
+            font-size: 1.35rem;
+            letter-spacing: 0.01em;
+            padding: 0.95rem 1.5rem;
+            border-radius: 9999px;
+            border: 1px solid rgba(255,255,255,0.08);
+            box-shadow: 0 6px 18px rgba(0,0,0,0.45);
+        }
+        @media (min-width: 640px) {
+            .projects-pill { font-size: 1.65rem; }
         }
         /* Header nav pills (Twitch / GitHub) — #1a1a20 */
         .nav-pill {
@@ -177,7 +201,7 @@
                    target="_blank"
                    rel="noopener noreferrer"
                    class="bounce-wrap"
-                   title="YouTube — KenjisCommentary">
+                   title="YouTube - KenjisCommentary">
                     <span class="nav-pill pointer-events-none">
                         <span>YouTube -</span>
                         <i class="ti ti-brand-youtube"></i>
@@ -187,7 +211,7 @@
                    target="_blank"
                    rel="noopener noreferrer"
                    class="bounce-wrap"
-                   title="Twitch — thekahnkenji">
+                   title="Twitch - thekahnkenji">
                     <span class="nav-pill pointer-events-none">
                         <span>Twitch -</span>
                         <i class="ti ti-brand-twitch twitch-icon"></i>
@@ -213,14 +237,22 @@
 
             <!-- LEFT: stacked info cards -->
             <div class="lg:col-span-6 flex flex-col gap-3.5">
-
                 <div class="info-card px-5 py-4">
                     <p class="text-base sm:text-lg leading-snug">
                         <span class="text-primary font-bold">CensorUp - local</span>, is a fork of the original project
                         <span class="text-primary font-bold">‘CensorUp’</span>.
                     </p>
                 </div>
-
+                <div class="info-card px-5 py-4">
+                    <h2 class="text-lg sm:text-xl font-black text-warning mb-2.5 tracking-wide">
+                        ---What this does---
+                    </h2>
+                    <p class="text-base sm:text-lg leading-snug">
+                        <span class="text-primary font-bold">Simply put-</span> The purpose of this project is for creators/video makers
+                        to be able to censor profanity from their videos 
+                        with the <span class="text-primary font-bold">Click Of A Button!</span>
+                    </p>
+                </div>
                 <div class="info-card px-5 py-5">
                     <h2 class="text-lg sm:text-xl font-black text-warning mb-2.5 tracking-wide">
                         ---Why This Exists---
@@ -242,9 +274,9 @@
                         <span class="text-success font-black">ENTIRELY</span> bundled neatly into an executable file!
                     </p>
                     <p class="text-base-content/90 text-base sm:text-[1.05rem] leading-relaxed">
-                        Not only that, but the original tool required some ‘storage thing?’ — well none of that!
+                        Not only that, but the original tool required some ‘storage thing?’ -well none of that!
                         Now it’s <span class="text-secondary font-black underline">ENTIRELY Local</span>!
-                        <span class="text-base-content/60">(Hence the name)</span>
+                        <span class="text-primary font-bold">(Hence the name)</span>
                     </p>
                 </div>
 
@@ -312,6 +344,18 @@
                              class="w-full"
                              loading="eager">
                     </div>
+
+                    <!-- Divider + My Other Projects (extends same #2a2a32 panel downward) -->
+                    <div class="w-full h-[3px] rounded-full bg-white/85 my-1"></div>
+
+                    <a href="projects.html"
+                       class="bounce-wrap w-full"
+                       title="My Other Projects">
+                        <span class="projects-pill pointer-events-none">
+                            My Other Projects
+                            <span class="text-2xl sm:text-3xl leading-none font-black" aria-hidden="true">→</span>
+                        </span>
+                    </a>
 
                 </div>
             </div>
