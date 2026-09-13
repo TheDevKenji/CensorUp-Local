@@ -159,8 +159,17 @@ def censor_media(model_type: str, input_media: str, blocked_words: list, beep_fi
 
     range_enabled = range_start is not None and range_end is not None and range_end > range_start
     effective_beep_only_in_range = bool(beep_only_in_range) and range_enabled
- 
-    # Collect mute ranges
+    use_beep = bool(beep_file) and os.path.isfile(beep_file)
+
+    # Collect mute ranges. Each entry also records whether it should get the
+    # beep sound effect (rather than plain silence) — decided up front here,
+    # same rule as before: no beep file -> never; beep file but not scoped to
+    # the range -> every muted word; beep file scoped to the range -> only
+    # the ones actually inside it. Baking this into each tuple (instead of a
+    # separate beep_indices list computed after the fact) means the exact
+    # same logic can be reused later by build_censored_output() when the
+    # preview's "restore segment" edits get applied to a real export,
+    # without needing to re-derive it from scratch.
     mute_ranges = []
     for segment in result["segments"]:
         for word in segment["words"]:
@@ -190,12 +199,15 @@ def censor_media(model_type: str, input_media: str, blocked_words: list, beep_fi
                     # word too short for the fractions above — fall back to muting the whole thing
                     start = max(0, word["start"] - 0.15)
                     end = word["end"] + 0.18
- 
+
+                gets_beep = use_beep and (word_in_range if effective_beep_only_in_range else True)
+
                 mute_ranges.append((
                     float(start),
                     float(end),
                     clean_word,
                     bool(word_in_range),
+                    bool(gets_beep),
                 ))
                 print(f"Muted word: {word['text']} timeline: {start}-{end}")
  
@@ -217,28 +229,54 @@ def censor_media(model_type: str, input_media: str, blocked_words: list, beep_fi
  
     print(f"Input file: {media}")
     print(f"Output file: {output_file}")
- 
-    # Build the FFmpeg audio filter — this mutes EVERY entry in mute_ranges,
-    # regardless of beep mode (beep mode only decides which of these get the
-    # sound effect mixed in on top; the muting itself always covers all of them)
-    volume_expr = " + ".join([f"between(t,{start},{end})" for start, end, _word, _in_range in mute_ranges])
-    volume_filter = f"volume=enable='{volume_expr}':volume=0"
- 
-    use_beep = beep_file and os.path.isfile(beep_file)
 
-    # Which mute_ranges indices should get the sound effect mixed in?
-    # - No beep file at all: none.
-    # - Beep file, but not in "beep-only-in-range" mode: every muted range gets it
-    #   (this also covers the "scope-restricted" range mode, since in that case
-    #   mute_ranges already only contains in-range words to begin with).
-    # - Beep file AND beep_only_in_range: only the ones actually inside the range.
-    if not use_beep:
-        beep_indices = []
-    elif effective_beep_only_in_range:
-        beep_indices = [i for i, (_s, _e, _w, in_rng) in enumerate(mute_ranges) if in_rng]
-    else:
-        beep_indices = list(range(len(mute_ranges)))
- 
+    build_censored_output(media, mute_ranges, beep_file, output_file)
+    print(f"✅ Censored video saved as: {output_file}")
+
+    # NOTE: we used to delete the original upload and rename the censored
+    # file over it. We now keep the original around instead (it still gets
+    # swept by delete_old_local_files() after an hour, same as before) so
+    # the browser preview can instantly "restore" an individual censored
+    # word by playing that tiny slice from the real, uncensored audio
+    # instead of the muted/beeped one — no re-processing required. It also
+    # means a "restore segment" edit made in the preview can be baked into
+    # a real download later (see build_censored_output()) by simply
+    # re-running the fast FFmpeg-only step below against this same original
+    # with that word dropped from mute_ranges — no re-transcription needed.
+    return {
+        "path": output_file,
+        "original_path": media,
+        "beep_path": beep_file,
+        "mute_ranges": mute_ranges,
+        "duration": duration,
+    }
+
+
+def build_censored_output(original_media: str, mute_ranges: list, beep_file: str, output_file: str) -> str:
+    """Builds `output_file` from `original_media` by muting exactly the
+    windows listed in `mute_ranges` — each a (start, end, word, in_range,
+    gets_beep) tuple, same shape censor_media() returns. Pure FFmpeg, no
+    transcription, so it's fast (a few seconds even on a long video, since
+    the video stream is stream-copied and only audio gets touched).
+
+    Always run against the untouched original, never against a previously
+    censored file — that's what lets "restore this word" / "re-censor this
+    word" edits from the preview be applied (or undone) any number of times
+    without ever compounding onto each other. Passing an empty mute_ranges
+    list (every word restored) just stream-copies the original through as
+    the "censored" output.
+    """
+    if not mute_ranges:
+        cmd = [get_ffmpeg(), "-i", original_media, "-c", "copy", "-y", output_file]
+        subprocess.run(cmd, check=True)
+        return output_file
+
+    volume_expr = " + ".join([f"between(t,{start},{end})" for start, end, _word, _in_range, _beep in mute_ranges])
+    volume_filter = f"volume=enable='{volume_expr}':volume=0"
+
+    use_beep = beep_file and os.path.isfile(beep_file)
+    beep_indices = [i for i, (_s, _e, _w, _ir, gets_beep) in enumerate(mute_ranges) if use_beep and gets_beep]
+
     if beep_indices:
         # Mute the original audio as before, then mix in the sound effect
         # (looped/trimmed to exactly fill each muted window) during the
@@ -248,7 +286,7 @@ def censor_media(model_type: str, input_media: str, blocked_words: list, beep_fi
         ]
         mix_inputs = ["[muted]"]
         for i in beep_indices:
-            start, end, _word, _in_range = mute_ranges[i]
+            start, end, _word, _in_range, _beep = mute_ranges[i]
             seg_dur = max(end - start, 0.05)
             delay_ms = max(0, int(start * 1000))
             filter_parts.append(
@@ -265,7 +303,7 @@ def censor_media(model_type: str, input_media: str, blocked_words: list, beep_fi
  
         cmd = [
             get_ffmpeg(),
-            "-i", media,
+            "-i", original_media,
             "-i", beep_file,
             "-filter_complex", filter_complex,
             "-map", "0:v?",
@@ -278,7 +316,7 @@ def censor_media(model_type: str, input_media: str, blocked_words: list, beep_fi
         # Plain mute, same as before
         cmd = [
             get_ffmpeg(),
-            "-i", media,
+            "-i", original_media,
             "-af", volume_filter,
             "-c:v", "copy",    # don't touch video
             "-y",              # overwrite output
@@ -286,13 +324,7 @@ def censor_media(model_type: str, input_media: str, blocked_words: list, beep_fi
         ]
  
     subprocess.run(cmd, check=True)
-    print(f"✅ Censored video saved as: {output_file}")
- 
-    # Replace original file
-    os.remove(media)
-    os.rename(output_file, media)
- 
-    return {"path": media, "mute_ranges": mute_ranges, "duration": duration}
+    return output_file
 
 
 #censor_video(input("Enter the path of the video to censor: ").strip())

@@ -15,7 +15,7 @@ if _sys.platform == "win32":
 
 from fasthtml.common import *
 from fasthtml.components import *
-from censor_script import censor_media
+from censor_script import censor_media, build_censored_output
 from url_downloader_script import download_video
 # --- Logging to a file (windowed mode has no console to print to, and
 # print()/exceptions were previously being discarded into os.devnull -
@@ -112,6 +112,14 @@ _tray_icon = {"icon": None}
 # --- Background job tracking (for the live progress bar) ---
 JOBS = {}
 JOBS_LOCK = threading.Lock()
+
+# --- Per-result state, keyed by a random result_id, needed so a "restore
+# segment" edit made in the preview can later be baked into a real download.
+# Holds just what build_censored_output() needs to redo the (fast,
+# FFmpeg-only) muting step against the untouched original: no transcription
+# state is kept, so this stays cheap and doesn't need whisper reloaded.
+RESULT_STATE = {}
+RESULT_STATE_LOCK = threading.Lock()
 
 @rt('/favicon.ico')
 def get():
@@ -224,10 +232,16 @@ def watch_for_page_close():
 
 
 def _make_tray_image():
-    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.ellipse((8, 8, 56, 56), fill=(64, 156, 255, 255))
-    return img
+    try:
+        return Image.open(resource_path(os.path.join("assets", "icon.ico")))
+    except Exception:
+        try:
+            return Image.open(resource_path(os.path.join("assets", "icon.png")))
+        except Exception:
+            img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            d.ellipse((8, 8, 56, 56), fill=(64, 156, 255, 255))
+            return img
 
 
 def _open_from_tray(icon, item):
@@ -309,6 +323,16 @@ def delete_old_local_files():
                     print(f"🧹 Deleted old file: {fname}")
             except OSError:
                 pass
+        # Also drop any RESULT_STATE entries whose original upload no longer
+        # exists (swept above, or otherwise gone) - keeps this dict from
+        # growing unbounded over a long-running session.
+        with RESULT_STATE_LOCK:
+            stale_ids = [
+                rid for rid, state in RESULT_STATE.items()
+                if not os.path.isfile(state.get("original_path", ""))
+            ]
+            for rid in stale_ids:
+                RESULT_STATE.pop(rid, None)
         time.sleep(3650)
 
 
@@ -640,28 +664,50 @@ def render_processing_card(job_id: str, stage: str, progress: float):
 
 def render_result(result_data: dict):
     censored_file = result_data["path"]
+    original_file = result_data.get("original_path")
     mute_ranges = result_data.get("mute_ranges", [])
     duration = result_data.get("duration", 0)
     download_filename = os.path.basename(censored_file)
+    original_filename = os.path.basename(original_file) if original_file and os.path.isfile(original_file) else None
 
     timeline_data = json.dumps(mute_ranges)
+    original_src = f"/preview_original/{original_filename}" if original_filename else ""
 
-    preview_script = Script(f"""
+    result_id = None
+    if original_src:
+        result_id = uuid.uuid4().hex
+        with RESULT_STATE_LOCK:
+            RESULT_STATE[result_id] = {
+                "original_path": original_file,
+                "beep_path": result_data.get("beep_path"),
+                "mute_ranges": mute_ranges,
+                "censored_path": censored_file,
+            }
+
+    preview_script = Script(NotStr(f"""
     (function() {{
        const ranges = {timeline_data};
        const duration = {duration};
        const track = document.getElementById('timeline-track');
        const playhead = document.getElementById('playhead');
        const video = document.getElementById('preview-video');
+       const originalAudio = document.getElementById('original-audio');
+       const menu = document.getElementById('segment-context-menu');
+       const menuAction = document.getElementById('segment-context-menu-action');
        if (!track || !video || !duration) return;
 
-       ranges.forEach(function(r) {{
+       // One entry per censored word, in the same order as `ranges`.
+       const segments = [];
+
+       ranges.forEach(function(r, idx) {{
            const block = document.createElement('div');
-           block.className = 'absolute top-0 h-full bg-error/70';
+           block.className = 'absolute top-0 h-full bg-error/70 mute-block cursor-context-menu';
            block.style.left = (r[0] / duration * 100) + '%';
            block.style.width = Math.max((r[1] - r[0]) / duration * 100, 0.3) + '%';
            block.title = '"' + r[2] + '"  (' + r[0].toFixed(2) + 's - ' + r[1].toFixed(2) + 's)';
+           block.dataset.idx = idx;
            track.appendChild(block);
+           segments.push({{ el: block, start: r[0], end: r[1], word: r[2], restored: false }});
        }});
 
        video.addEventListener('timeupdate', function() {{
@@ -679,6 +725,7 @@ def render_result(result_data: dict):
        let wasPlaying = false;
 
        track.addEventListener('pointerdown', function(e) {{
+           if (e.button !== 0) return;  // right-click is handled by the context menu below, not scrubbing
            scrubbing = true;
            wasPlaying = !video.paused;
            if (wasPlaying) video.pause();  // avoid fighting playback while dragging
@@ -699,25 +746,243 @@ def render_result(result_data: dict):
        }}
        track.addEventListener('pointerup', stopScrubbing);
        track.addEventListener('pointercancel', stopScrubbing);
-    }})();
-    """)
 
-    preview_section = Div(
-       Div("🎬 Preview", cls="text-lg font-semibold mt-6 mb-2"),
-       Video(id="preview-video", src=f"/download/{download_filename}", controls=True, cls="w-full rounded-lg bg-black max-h-[60vh]"),
-       Div(
-           Div(id="playhead", cls="absolute top-0 h-full w-[2px] bg-info z-10", style="left:0%"),
-           id="timeline-track",
-           cls="relative w-full h-8 bg-base-300 rounded mt-3 cursor-pointer overflow-hidden"
-       ),
-       Div(f"Red blocks mark censored sections ({len(mute_ranges)} total) — hover one to see the word, click the bar to jump around.", cls="text-xs opacity-70 mt-2"),
-       preview_script,
-       cls="w-full max-h-[70vh] overflow-y-auto"
+       // ---------- Restore / re-censor a single word, with zero re-processing ----------
+       // The visible <video> is the already-censored file (baked-in mutes/beeps).
+       // A hidden <audio> element plays the SAME timeline from the untouched
+       // original upload, kept silent and in sync at all times. Restoring a
+       // segment just swaps which of the two is audible while the playhead is
+       // inside that segment's time range - re-censoring swaps it back. Nothing
+       // gets re-encoded and no request round-trip is needed.
+       //
+       // IMPORTANT: censored words are often well under a second long, and the
+       // browser's 'timeupdate' event only fires a handful of times per second
+       // (its exact rate isn't guaranteed) - relying on it alone to catch a
+       // short segment's start/end meant the mute swap sometimes missed the
+       // window entirely, or caught it late, which is why restoring used to
+       // look inconsistent from one playthrough to the next. A
+       // requestAnimationFrame loop (~60 times/sec while playing) is used
+       // instead for the actual mute/unmute decision, since it's tight enough
+       // to reliably catch even very short words.
+       if (!originalAudio) {{
+           if (menu) menu.remove();
+       }} else {{
+           let activeIdx = null;        // index of the restored segment currently playing, if any
+           let mutedBeforeSegment = false;
+           let rafId = null;
+
+           function setAudioTime(t) {{
+               // Only safe to set once metadata's loaded - otherwise this silently no-ops
+               // in some browsers, which was one more way the two could end up out of sync.
+               if (originalAudio.readyState >= 1) {{
+                   originalAudio.currentTime = t;
+               }}
+           }}
+
+           function resyncAudioTime() {{
+               if (Math.abs(originalAudio.currentTime - video.currentTime) > 0.08) {{
+                   setAudioTime(video.currentTime);
+               }}
+           }}
+
+           function updateSegmentState() {{
+               const t = video.currentTime;
+               // Padding the swap-decision window (but NOT the marker's visual
+               // size) compensates for a few tens of ms of latency mismatch
+               // between the <video> and hidden <audio> elements' independent
+               // decode/output pipelines. Outside the real muted range the
+               // audio is identical either way, so revealing the original
+               // slightly early/late here is inaudible and safe - it's what
+               // stops a sliver of the still-muted video audio from poking
+               // through right at a segment's start/end.
+               const SYNC_PAD = 0.12;
+               let newActive = null;
+               for (let i = 0; i < segments.length; i++) {{
+                   const s = segments[i];
+                   if (s.restored && t >= s.start - SYNC_PAD && t <= s.end + SYNC_PAD) {{ newActive = i; break; }}
+               }}
+               if (newActive !== activeIdx) {{
+                   if (activeIdx === null) {{
+                       // entering a restored segment - remember whatever the
+                       // user had the video's own mute button set to
+                       mutedBeforeSegment = video.muted;
+                       video.muted = true;
+                       originalAudio.muted = false;
+                   }} else if (newActive === null) {{
+                       // leaving a restored segment - hand audio back to the video
+                       video.muted = mutedBeforeSegment;
+                       originalAudio.muted = true;
+                   }}
+                   activeIdx = newActive;
+               }}
+           }}
+
+           function tick() {{
+               resyncAudioTime();
+               updateSegmentState();
+               rafId = requestAnimationFrame(tick);
+           }}
+
+           originalAudio.addEventListener('loadedmetadata', function() {{ setAudioTime(video.currentTime); }});
+           video.addEventListener('seeking', function() {{ setAudioTime(video.currentTime); }});
+           video.addEventListener('seeked', function() {{ setAudioTime(video.currentTime); updateSegmentState(); }});
+           video.addEventListener('play', function() {{
+               setAudioTime(video.currentTime);
+               originalAudio.play().catch(function() {{}});
+               if (rafId === null) rafId = requestAnimationFrame(tick);
+           }});
+           video.addEventListener('pause', function() {{
+               originalAudio.pause();
+               if (rafId !== null) {{ cancelAnimationFrame(rafId); rafId = null; }}
+           }});
+           video.addEventListener('ended', function() {{
+               if (rafId !== null) {{ cancelAnimationFrame(rafId); rafId = null; }}
+           }});
+           video.addEventListener('volumechange', function() {{ originalAudio.volume = video.volume; }});
+           originalAudio.volume = video.volume;
+           originalAudio.muted = true;  // silent until a restored segment is actually playing
+
+           function setRestored(idx, restored) {{
+               const seg = segments[idx];
+               seg.restored = restored;
+               seg.el.classList.toggle('bg-error/70', !restored);
+               seg.el.classList.toggle('bg-success/70', restored);
+               if (!restored && activeIdx === idx) {{
+                   // re-censoring the segment we're sitting inside of right now -
+                   // snap back to the muted/beeped audio immediately
+                   video.muted = mutedBeforeSegment;
+                   originalAudio.muted = true;
+                   activeIdx = null;
+               }} else {{
+                   // covers restoring a segment the playhead is already
+                   // sitting inside of (whether playing or paused) - take
+                   // effect immediately instead of waiting on the next frame
+                   updateSegmentState();
+               }}
+           }}
+
+           // ---------- Right-click menu ----------
+           function hideMenu() {{ menu.classList.add('hidden'); }}
+
+           function showMenuFor(idx, clientX, clientY) {{
+               const seg = segments[idx];
+               menuAction.textContent = seg.restored ? '🔁 Reapply Censor To Segment' : '↩️ Restore Segment';
+               menuAction.dataset.idx = idx;
+               const maxLeft = window.innerWidth - 240;
+               const maxTop = window.innerHeight - 60;
+               menu.style.left = Math.min(clientX, maxLeft) + 'px';
+               menu.style.top = Math.min(clientY, maxTop) + 'px';
+               menu.classList.remove('hidden');
+           }}
+
+           track.addEventListener('contextmenu', function(e) {{
+               const blockEl = e.target.closest('.mute-block');
+               if (!blockEl) return;
+               e.preventDefault();
+               showMenuFor(parseInt(blockEl.dataset.idx, 10), e.clientX, e.clientY);
+           }});
+
+           menuAction.addEventListener('click', function(e) {{
+               e.preventDefault();
+               const idx = parseInt(menuAction.dataset.idx, 10);
+               setRestored(idx, !segments[idx].restored);
+               hideMenu();
+           }});
+
+           document.addEventListener('click', function(e) {{
+               if (!menu.contains(e.target)) hideMenu();
+           }});
+           document.addEventListener('contextmenu', function(e) {{
+               if (!e.target.closest('.mute-block')) hideMenu();
+           }});
+           window.addEventListener('scroll', hideMenu, true);
+           window.addEventListener('blur', hideMenu);
+
+           // ---------- Bake edits into the actual download ----------
+           // Restoring/re-censoring a segment above only changes what plays
+           // in THIS preview - the file on disk is untouched. If nothing was
+           // restored, the plain download link below just works as-is with
+           // no extra request. If something WAS restored, clicking it first
+           // asks the server to rebuild the real file (a quick FFmpeg-only
+           // pass over the untouched original - no re-transcription), then
+           // downloads that instead.
+           const downloadBtn = document.getElementById('download-btn');
+           if (downloadBtn && downloadBtn.dataset.resultId) {{
+               downloadBtn.addEventListener('click', function(e) {{
+                   const restoredIndices = [];
+                   segments.forEach(function(s, i) {{ if (s.restored) restoredIndices.push(i); }});
+                   if (restoredIndices.length === 0) return;  // nothing changed - let the plain href download proceed
+
+                   e.preventDefault();
+                   const originalLabel = downloadBtn.textContent;
+                   downloadBtn.textContent = '⏳ Applying your edits...';
+                   downloadBtn.classList.add('btn-disabled');
+
+                   fetch('/finalize_download/' + downloadBtn.dataset.resultId, {{
+                       method: 'POST',
+                       headers: {{ 'Content-Type': 'application/json' }},
+                       body: JSON.stringify({{ restored_indices: restoredIndices }})
+                   }})
+                   .then(function(resp) {{ return resp.json(); }})
+                   .then(function(data) {{
+                       if (data.download_url) {{
+                           window.location.href = data.download_url;
+                       }} else {{
+                           alert('Could not apply your edits: ' + (data.error || 'unknown error'));
+                       }}
+                   }})
+                   .catch(function(err) {{
+                       alert('Could not apply your edits: ' + err.message);
+                   }})
+                   .finally(function() {{
+                       downloadBtn.textContent = originalLabel;
+                       downloadBtn.classList.remove('btn-disabled');
+                   }});
+               }});
+           }}
+       }}
+    }})();
+    """))
+
+    preview_children = [
+        Div("🎬 Preview", cls="text-lg font-semibold mt-6 mb-2"),
+        Video(id="preview-video", src=f"/download/{download_filename}", controls=True, cls="w-full rounded-lg bg-black max-h-[60vh]"),
+    ]
+    if original_src:
+        preview_children.append(Audio(id="original-audio", src=original_src, preload="auto"))
+    preview_children.append(
+        Div(
+            Div(id="playhead", cls="absolute top-0 h-full w-[2px] bg-info z-10", style="left:0%"),
+            id="timeline-track",
+            cls="relative w-full h-8 bg-base-300 rounded mt-3 cursor-pointer overflow-hidden"
+        )
     )
+    if original_src:
+        preview_children.append(
+            Ul(
+                Li(A("Restore Segment", id="segment-context-menu-action", href="#")),
+                id="segment-context-menu",
+                cls="menu menu-sm bg-base-100 rounded-box shadow-lg fixed z-50 hidden",
+                style="width: 230px;"
+            )
+        )
+    hint = (
+        f"Red blocks mark censored sections ({len(mute_ranges)} total) — hover one to see the word, "
+        "click the bar to jump around" +
+        (", right-click a marker to restore or re-censor it." if original_src else ".")
+    )
+    preview_children.append(Div(hint, cls="text-xs opacity-70 mt-2"))
+    preview_children.append(preview_script)
+
+    preview_section = Div(*preview_children, cls="w-full max-h-[70vh] overflow-y-auto")
+
+    download_link_kwargs = {"cls": "btn btn-success", "href": f"/download/{download_filename}", "id": "download-btn"}
+    if result_id:
+        download_link_kwargs["data_result_id"] = result_id
 
     return Div(
        Div(
-           A("📼 Download Censored Video", cls="btn btn-success", href=f"/download/{download_filename}"),
+           A("📼 Download Censored Video", **download_link_kwargs),
            A("Refresh Site", cls="btn btn-soft btn-error ml-4", href="/"),
        ),
        preview_section,
@@ -887,6 +1152,57 @@ def get(filename: str):
     if not os.path.isfile(file_path):
         return Div("⚠️ File not found.", cls="alert alert-error")
     return FileResponse(file_path, filename=filename)
+
+
+@rt('/preview_original/{filename:path}')
+def get(filename: str):
+    """Serves the untouched original upload. Used only by the in-page
+    preview player so it can play a sliver of real, uncensored audio when
+    the user restores a muted word — never linked as a download."""
+    file_path = os.path.join("uploads", filename)
+    if not os.path.isfile(file_path):
+        return Response(status_code=404)
+    return FileResponse(file_path)
+
+
+@rt('/finalize_download/{result_id}')
+async def post(result_id: str, request: Request):
+    """Bakes whatever "restore segment" edits were made in the preview into
+    a real, downloadable file. Only ever re-runs the fast FFmpeg muting
+    step against the untouched original — never re-transcribes — so this
+    stays quick even on a long video."""
+    with RESULT_STATE_LOCK:
+        state = RESULT_STATE.get(result_id)
+    if not state or not os.path.isfile(state["original_path"]):
+        return Response(
+            content=json.dumps({"error": "This session has expired (the original upload is gone) - please re-run the censor job to edit it again."}),
+            media_type="application/json",
+            status_code=404,
+        )
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        restored_indices = {int(i) for i in body.get("restored_indices", [])}
+    except (TypeError, ValueError):
+        restored_indices = set()
+
+    active_ranges = [r for i, r in enumerate(state["mute_ranges"]) if i not in restored_indices]
+
+    try:
+        build_censored_output(state["original_path"], active_ranges, state["beep_path"], state["censored_path"])
+    except Exception as e:
+        logging.exception("finalize_download failed to rebuild the censored file")
+        return Response(content=json.dumps({"error": str(e)}), media_type="application/json", status_code=500)
+
+    # Cache-bust: the browser may have already cached the old bytes at this
+    # same URL from the initial page load, so a fresh query string ensures
+    # the just-rebuilt file is what actually gets downloaded.
+    filename = os.path.basename(state["censored_path"])
+    download_url = f"/download/{filename}?v={uuid.uuid4().hex[:8]}"
+    return Response(content=json.dumps({"download_url": download_url}), media_type="application/json")
 
 
 # --- Background Threads ---
