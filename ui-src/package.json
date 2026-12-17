@@ -1,0 +1,13 @@
+{
+  "name": "censorup-local-ui-css",
+  "private": true,
+  "description": "Only needed to regenerate ui/styles.css after changing classes in ui/. The app build does not need Node.",
+  "scripts": {
+    "build:css": "tailwindcss -i ./input.css -o ../ui/styles.css --minify"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4",
+    "daisyui": "^5",
+    "tailwindcss": "^4"
+  }
+}

@@ -1,0 +1,19 @@
+# Build settings for whisper.cpp (compiled from source by the whisper-rs crate).
+[env]
+# Use the Rust bindings that ship with whisper-rs instead of generating them,
+# so the build doesn't need LLVM/libclang installed.
+WHISPER_DONT_GENERATE_BINDINGS = "1"
+# Build for any CPU from roughly 2013 onward (AVX2), not just the build machine,
+# so the exe still runs if you copy it to another PC.
+GGML_NATIVE = "OFF"
+GGML_AVX = "ON"
+GGML_AVX2 = "ON"
+GGML_FMA = "ON"
+GGML_F16C = "ON"
+# The cmake crate replaces CMake's per-config compiler flags and leaves out
+# MSVC's optimizer switches, which makes transcription several times slower.
+# Put them back (-MD matches the C runtime Rust links against).
+CMAKE_C_FLAGS_RELEASE = "-nologo -MD -O2 -Ob2 -DNDEBUG"
+CMAKE_CXX_FLAGS_RELEASE = "-nologo -MD -O2 -Ob2 -DNDEBUG -EHsc"
+CMAKE_C_FLAGS_RELWITHDEBINFO = "-nologo -MD -O2 -Ob1 -DNDEBUG"
+CMAKE_CXX_FLAGS_RELWITHDEBINFO = "-nologo -MD -O2 -Ob1 -DNDEBUG -EHsc"
