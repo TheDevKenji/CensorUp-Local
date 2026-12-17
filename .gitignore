@@ -1,0 +1,19 @@
+# Build output
+/dist/
+/src-tauri/target/
+/src-tauri/gen/
+/ui-src/node_modules/
+
+# Big binaries (over GitHub's 100 MB limit). See README "Getting FFmpeg and the model".
+/ffmpeg/*.exe
+/models/
+*.bin
+
+# Created by the app at runtime
+logs/
+config.ini
+*.log
+
+# Secrets
+.env
+.env.*
