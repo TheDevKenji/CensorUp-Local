@@ -45,14 +45,6 @@ After your video is done censoring, you now have a playback window to preview yo
 
 <img width="1170" height="1204" alt="image" src="https://github.com/user-attachments/assets/308d16eb-c3e4-41d9-8173-3dec84220421" />
 
-
-
-## I hope this project serves people well as it does for me!
-
-
-# Enjoy!
-
-
 ## Build the app
 
 Needs:
@@ -124,3 +116,8 @@ src-tauri\src\censor.rs       which ranges to mute
 src-tauri\src\ffmpeg.rs       ffmpeg / ffprobe calls
 src-tauri\vendor\whisper-rs-sys   whisper-rs-sys 0.15 with its bindings adjusted for Windows (see Cargo.toml)
 ```
+
+## I hope this project serves people well as it does for me!
+
+
+# Enjoy!
